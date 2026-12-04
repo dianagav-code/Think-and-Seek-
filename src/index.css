@@ -287,8 +287,7 @@
   overflow: hidden;
   display: grid;
   place-items: center;
-  background:
-    linear-gradient(145deg, #fffaf1 0%, #f7f0ff 45%, #eefbf7 100%);
+  background: linear-gradient(145deg, #fffaf1 0%, #f7f0ff 45%, #eefbf7 100%);
 }
 .home-screen::before,
 .home-screen::after {
@@ -991,7 +990,7 @@
 .word-list {
   margin-top: 7px;
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
+  grid-template-columns: repeat(auto-fit, minmax(76px, 1fr));
   gap: 7px;
 }
 .word-list span {
@@ -1002,8 +1001,7 @@
   color: var(--ink);
   font-family: "Inter:Bold";
   font-size: 9px;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
 }
 .word-list span.found {
   color: #28735b;
@@ -1078,6 +1076,23 @@
 }
 .hint-button:disabled {
   opacity: 0.5;
+}
+.level-load-error {
+  padding-top: 48px;
+  text-align: center;
+}
+.level-load-error h1 {
+  font-family: "Orbitron:ExtraBold";
+  font-size: 22px;
+}
+.level-load-error p {
+  max-width: 360px;
+  margin: 12px auto 0;
+  color: var(--muted);
+  line-height: 1.5;
+}
+.level-load-error .primary-button {
+  margin-top: 28px;
 }
 .modal-shade {
   position: fixed;
@@ -1209,6 +1224,25 @@
   background: transparent;
   color: var(--muted);
   font-family: "Inter:Bold";
+}
+.exit-modal h2 {
+  margin-top: 0;
+}
+.exit-actions {
+  margin-top: 24px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+.exit-actions .text-button,
+.exit-actions .primary-button {
+  height: 50px;
+  margin-top: 0;
+  border-radius: 16px;
+}
+.exit-actions .text-button {
+  background: var(--purple-soft);
+  color: var(--purple);
 }
 
 .complete-page .content {
@@ -1546,6 +1580,207 @@
   }
 }
 
+.app.theme-midnight {
+  --bg: #1d1727;
+  --surface: #2e253b;
+  --ink: #f8f5fb;
+  --muted: #c8bfd2;
+  --purple: #c3a8f3;
+  --purple-soft: #413350;
+  --accent: #9b79df;
+  --midnight-border: #ffffff17;
+  color-scheme: dark;
+}
+.theme-midnight .home-screen {
+  background: linear-gradient(145deg, #171220 0%, #24182f 48%, #172b2b 100%);
+}
+.theme-midnight .home-screen::before {
+  background: linear-gradient(145deg, #71572255, #753c6252);
+}
+.theme-midnight .home-screen::after {
+  background: linear-gradient(145deg, #276d6257, #634b8f66);
+}
+.theme-midnight .home-glows {
+  opacity: 0.55;
+}
+.theme-midnight .brand-block {
+  border-color: #ffffff1f;
+  background: #2b2137d9;
+  box-shadow:
+    0 24px 60px #08050d70,
+    inset 0 1px 0 #ffffff14;
+}
+.theme-midnight .brand-block h1 {
+  background: linear-gradient(100deg, #f4edff 8%, #c8acf7 55%, #f0a9d3 100%);
+  background-clip: text;
+  -webkit-background-clip: text;
+}
+.theme-midnight .brand-block p {
+  color: #d3cadc;
+}
+.theme-midnight .home-music-toggle,
+.theme-midnight .rate-button {
+  border-color: #ffffff1f;
+  background: #30263edb;
+  color: #e8def0;
+  box-shadow: 0 10px 26px #08050d55;
+}
+.theme-midnight .yellow-button.settings-button {
+  color: #eee7fa;
+  background: linear-gradient(135deg, #49375e, #3a2d49);
+  box-shadow:
+    0 8px 0 #241b2f,
+    0 16px 28px #08050d55;
+}
+.theme-midnight .floating-letter {
+  border-color: #ffffff24;
+  color: #e5d6ff;
+  background: #4a3763;
+  box-shadow:
+    0 9px 20px #08050d66,
+    inset 0 1px 0 #ffffff17;
+}
+.theme-midnight .floating-letter:nth-of-type(3n + 1) {
+  color: #ffe9a8;
+  background: #604d25;
+}
+.theme-midnight .floating-letter:nth-of-type(3n + 2) {
+  color: #baf4e8;
+  background: #285349;
+}
+.theme-midnight .floating-letter:nth-of-type(3n) {
+  color: #ffd0e8;
+  background: #60364f;
+}
+.theme-midnight .coin-pill {
+  background: #493c25;
+  color: #fff3cf;
+  border: 1px solid #f5ca6130;
+}
+.theme-midnight .coin-pill i {
+  background: #e8bc53;
+  color: #3d2c0e;
+}
+.theme-midnight .progress-track,
+.theme-midnight .progress-track.slim {
+  background: #4b3c5c;
+}
+.theme-midnight .category-card,
+.theme-midnight .unlock-card,
+.theme-midnight .tier-card:not(.featured),
+.theme-midnight .level-grid button,
+.theme-midnight .letter-grid,
+.theme-midnight .word-list.clue-list span,
+.theme-midnight .results-card,
+.theme-midnight .preferences,
+.theme-midnight .theme-card {
+  border: 1px solid var(--midnight-border);
+}
+.theme-midnight .topic-title span,
+.theme-midnight .category-mark {
+  color: #4f2b8f;
+}
+.theme-midnight .discovery-card {
+  border: 1px solid #c3a8f31f;
+}
+.theme-midnight .level-grid button.done {
+  background: #28443b;
+  color: #a9ead4;
+}
+.theme-midnight .level-grid button.done i {
+  background: #8ed8c0;
+}
+.theme-midnight .level-grid button.selected {
+  background: #8061bf;
+  color: #fff;
+  border-color: #bda3ed;
+}
+.theme-midnight .letter-grid button {
+  color: #f6f1fa;
+}
+.theme-midnight .letter-grid button.active {
+  background: #7659a5;
+  color: #fff;
+}
+.theme-midnight .letter-grid button.solved {
+  background: #285044;
+  color: #b9f1dd;
+}
+.theme-midnight .letter-grid button.hinted {
+  background: #d8ad48;
+  color: #2d220d;
+}
+.theme-midnight .word-list span {
+  color: #f5f0f8;
+}
+.theme-midnight .word-list span.found {
+  color: #b9f1dd;
+  background: #29483e;
+}
+.theme-midnight .bonus-card {
+  border: 1px solid #e5bb5d2e;
+  background: #413722;
+  color: #f2d997;
+}
+.theme-midnight .bonus-card i {
+  background: #2b2533;
+  color: #f9f4ff;
+  border: 1px solid #ffffff14;
+}
+.theme-midnight .hint-button {
+  border: 1px solid #c3a8f324;
+  color: #d7c4f7;
+}
+.theme-midnight .modal-shade {
+  background: #0d0913cc;
+}
+.theme-midnight .bonus-modal,
+.theme-midnight .pause-modal {
+  border: 1px solid var(--midnight-border);
+  background: #231b2e;
+}
+.theme-midnight .revealed-word i {
+  color: #dac8fb;
+  border: 1px solid #c3a8f31c;
+}
+.theme-midnight .bonus-reward {
+  background: #493c25;
+  color: #ffe8a8;
+}
+.theme-midnight .results-card > div b {
+  color: #b9f1dd;
+}
+.theme-midnight .results-card p b.purple {
+  color: var(--purple);
+}
+.theme-midnight .results-card hr,
+.theme-midnight .setting-row + .setting-row {
+  border-color: var(--midnight-border);
+}
+.theme-midnight .earned-card {
+  border: 1px solid #e5bb5d2e;
+  background: #413722;
+  color: #fff0c5;
+}
+.theme-midnight .earned-card b {
+  color: #f4d47d;
+}
+.theme-midnight .complete-actions > button:first-child {
+  border: 1px solid #c3a8f324;
+  color: #d7c4f7;
+}
+.theme-midnight .toggle {
+  background: #665d70;
+}
+.theme-midnight .toggle.on {
+  background: #9b79df;
+}
+.theme-midnight .toast {
+  border: 1px solid #ffffff1f;
+  background: #352943;
+  color: #fff;
+}
+
 @media (min-width: 700px) {
   .content {
     padding-left: 36px;
@@ -1596,9 +1831,6 @@
   }
   .level-grid {
     gap: 8px;
-  }
-  .word-list {
-    grid-template-columns: repeat(4, 1fr);
   }
   .theme-list {
     gap: 6px;

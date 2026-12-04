@@ -1,13 +1,43 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Component, useEffect, useMemo, useRef, useState } from "react";
+import { EXPANDED_WORDS } from "./expandedWordBanks";
+import { SUPPLEMENTAL_FACTS, SUPPLEMENTAL_WORDS } from "./wordBanks";
 
 type Screen = "home" | "categories" | "difficulty" | "levels" | "game" | "complete" | "settings";
 type Tier = "Easy" | "Medium" | "Hard";
 type Theme = "daylight" | "midnight" | "sunset";
 type SoundEffect = "click" | "navigation" | "wordFound" | "correct" | "wrong" | "complete";
-type Entry = { word: string; clue: string; fact: string };
+type AppHistoryState = {
+  thinkSeek: true;
+  screen: Screen;
+  root?: boolean;
+  guard?: boolean;
+  overlay?: "pause" | "bonus";
+};
+type Entry = { word: string; clue: string; fact: string; tier?: Tier };
 type Category = { name: string; subtitle: string; mark: string; tint: string; words: Entry[] };
-type Cell = { letter: string; word?: string };
+type Cell = { letter: string; word?: string; words?: string[] };
 type LevelData = { board: Cell[][]; entries: Entry[]; bonus: Entry };
+type Coordinate = [number, number];
+type SavedLevel = {
+  category: string;
+  tier: Tier;
+  level: number;
+  found: string[];
+  foundPaths: Record<string, Coordinate[]>;
+  bonusFound: boolean;
+  seconds?: number;
+  elapsedMs?: number;
+  finalTimeMs?: number;
+  completionAwarded: boolean;
+  assignedWords?: string[];
+  bonusWord?: string;
+};
+type CompletionResult = {
+  timeMs: number;
+  bestTimeMs: number;
+  previousBestTimeMs?: number;
+  isNewBest: boolean;
+};
 
 const CATEGORIES: Category[] = [
   {
@@ -229,7 +259,11 @@ const CATEGORIES: Category[] = [
         "A common crystal mineral",
         "Quartz is used in clocks because it vibrates precisely.",
       ],
-      ["VOLCANO", "A mountain that can erupt", "Most volcanoes lie beneath the ocean."],
+      [
+        "MAGMA",
+        "Molten rock below Earth’s surface",
+        "Magma becomes lava when it reaches the surface.",
+      ],
       ["GRAVITY", "The force that draws masses together", "Gravity keeps planets in orbit."],
       ["HABITAT", "A species’ natural home", "Healthy habitats provide food, water, and shelter."],
       ["AURORA", "Colored lights in polar skies", "Auroras are caused by charged solar particles."],
@@ -349,6 +383,213 @@ const TIER_INFO: Record<Tier, { label: string; description: string; reward: numb
 };
 
 const keyFor = (category: string, tier: Tier) => `${category}:${tier}`;
+const COIN_ZERO_MIGRATION_KEY = "think-seek-zero-starting-coins-v1";
+const LEVEL_SAVES_KEY = "think-seek-level-saves-v1";
+const USED_WORDS_KEY = "think-seek-used-words-v1";
+const GLOBAL_USED_WORDS_KEY = "__all__";
+const BEST_TIMES_KEY = "think-seek-best-times-v1";
+const levelSaveKey = (category: string, tier: Tier, level: number) =>
+  `${keyFor(category, tier)}:${level}`;
+const readLevelSaves = (): Record<string, SavedLevel> => {
+  try {
+    const saved = localStorage.getItem(LEVEL_SAVES_KEY);
+    return saved ? JSON.parse(saved) : {};
+  } catch {
+    return {};
+  }
+};
+const readLevelSave = (category: string, tier: Tier, level: number) =>
+  readLevelSaves()[levelSaveKey(category, tier, level)];
+const writeLevelSave = (save: SavedLevel) => {
+  const saves = readLevelSaves();
+  saves[levelSaveKey(save.category, save.tier, save.level)] = save;
+  localStorage.setItem(LEVEL_SAVES_KEY, JSON.stringify(saves));
+};
+const readUsedWords = (): Record<string, string[]> => {
+  try {
+    const saved = localStorage.getItem(USED_WORDS_KEY);
+    return saved ? JSON.parse(saved) : {};
+  } catch {
+    return {};
+  }
+};
+const writeUsedWords = (used: Record<string, string[]>) => {
+  localStorage.setItem(USED_WORDS_KEY, JSON.stringify(used));
+};
+const readBestTimes = (): Record<string, number> => {
+  try {
+    const saved = localStorage.getItem(BEST_TIMES_KEY);
+    return saved ? JSON.parse(saved) : {};
+  } catch {
+    return {};
+  }
+};
+const recordBestTime = (
+  category: string,
+  tier: Tier,
+  level: number,
+  timeMs: number,
+): CompletionResult => {
+  const bestTimes = readBestTimes();
+  const key = levelSaveKey(category, tier, level);
+  const previousBestTimeMs = bestTimes[key];
+  const isNewBest = previousBestTimeMs === undefined || timeMs < previousBestTimeMs;
+  if (isNewBest) {
+    bestTimes[key] = timeMs;
+    localStorage.setItem(BEST_TIMES_KEY, JSON.stringify(bestTimes));
+  }
+  return {
+    timeMs,
+    bestTimeMs: isNewBest ? timeMs : previousBestTimeMs,
+    previousBestTimeMs,
+    isNewBest,
+  };
+};
+const readCompletionResult = (category: string, tier: Tier, level: number): CompletionResult => {
+  const saved = readLevelSave(category, tier, level);
+  const timeMs = saved?.finalTimeMs ?? saved?.elapsedMs ?? (saved?.seconds ?? 0) * 1000;
+  const bestTimeMs = readBestTimes()[levelSaveKey(category, tier, level)] ?? timeMs;
+  return {
+    timeMs,
+    bestTimeMs,
+    isNewBest: timeMs > 0 && timeMs === bestTimeMs,
+  };
+};
+const tierForEntry = (entry: Entry): Tier => {
+  if (entry.tier) return entry.tier;
+  if (entry.word.length <= 6) return "Easy";
+  if (entry.word.length <= 8) return "Medium";
+  return "Hard";
+};
+const categoryEntries = (category: Category) => {
+  const supplemental = SUPPLEMENTAL_WORDS[category.name];
+  const expanded = EXPANDED_WORDS[category.name];
+  const extras: Entry[] = supplemental
+    ? [
+        ...supplemental.Easy.map((word) => ({
+          word,
+          tier: "Easy" as Tier,
+          clue: `A common ${category.name.toLowerCase()} word`,
+          fact: SUPPLEMENTAL_FACTS[word],
+        })),
+        ...supplemental.Medium.map((word) => ({
+          word,
+          tier: "Medium" as Tier,
+          clue: `A more specific ${category.name.toLowerCase()} term`,
+          fact: SUPPLEMENTAL_FACTS[word],
+        })),
+        ...supplemental.Hard.map(([word, clue]) => ({
+          word,
+          clue,
+          tier: "Hard" as Tier,
+          fact: clue,
+        })),
+      ]
+    : [];
+  const expandedEntries: Entry[] = expanded
+    ? (["Easy", "Medium", "Hard"] as Tier[]).flatMap((tier) =>
+        expanded[tier].map((entry) => ({ ...entry, tier })),
+      )
+    : [];
+  return [
+    ...new Map(
+      [...expandedEntries, ...category.words, ...extras].map((entry) => [entry.word, entry]),
+    ).values(),
+  ];
+};
+const getLevelAssignment = (category: Category, tier: Tier, level: number) => {
+  const size = tier === "Easy" ? 10 : 12;
+  const allEntries = categoryEntries(category).filter((entry) => entry.word.length <= size);
+  const eligibleEntries =
+    tier === "Easy" ? allEntries.filter((entry) => entry.word.length <= 8) : allEntries;
+  const byWord = new Map(allEntries.map((entry) => [entry.word, entry]));
+  const saved = readLevelSave(category.name, tier, level);
+  const savedWords = [
+    ...(saved?.assignedWords ?? []),
+    ...(saved?.bonusWord ? [saved.bonusWord] : []),
+  ];
+  if (
+    saved?.assignedWords?.length === 10 &&
+    saved.bonusWord &&
+    new Set(savedWords).size === 11 &&
+    savedWords.every((word) => byWord.has(word))
+  ) {
+    const usedHistory = readUsedWords();
+    usedHistory[category.name] = [
+      ...new Set([
+        ...(usedHistory[category.name] ?? []),
+        ...(usedHistory[GLOBAL_USED_WORDS_KEY] ?? []).filter((word) => byWord.has(word)),
+        ...savedWords,
+      ]),
+    ];
+    writeUsedWords(usedHistory);
+    return {
+      entries: saved.assignedWords.map((word) => byWord.get(word)!),
+      bonus: byWord.get(saved.bonusWord)!,
+    };
+  }
+
+  const usedHistory = readUsedWords();
+  const historyWords = [
+    ...new Set([
+      ...(usedHistory[category.name] ?? []),
+      ...(usedHistory[GLOBAL_USED_WORDS_KEY] ?? []).filter((word) => byWord.has(word)),
+    ]),
+  ];
+  const used = new Set(historyWords);
+  const retained = [...new Set(saved?.found ?? [])]
+    .map((word) => byWord.get(word))
+    .filter((entry): entry is Entry => !!entry)
+    .slice(0, 10);
+  const retainedWords = new Set(retained.map((entry) => entry.word));
+  const preferred = shuffle(
+    eligibleEntries.filter(
+      (entry) =>
+        tierForEntry(entry) === tier && !used.has(entry.word) && !retainedWords.has(entry.word),
+    ),
+    mulberry32(hash(`${category.name}-${tier}-${level}-preferred`)),
+  );
+  const available = [...retained, ...preferred];
+  const picked = available.slice(0, 11);
+  if (picked.length < 11)
+    throw new Error(`Not enough unused ${tier.toLowerCase()} words for ${category.name}.`);
+  const entries = picked.slice(0, 10);
+  const bonus = picked[10];
+  const assignedWords = entries.map((entry) => entry.word);
+  const pickedWords = picked.map((entry) => entry.word);
+  usedHistory[category.name] = [...new Set([...historyWords, ...pickedWords])];
+  writeUsedWords(usedHistory);
+  writeLevelSave({
+    ...saved,
+    category: category.name,
+    tier,
+    level,
+    found: saved?.found ?? [],
+    foundPaths: saved?.foundPaths ?? {},
+    bonusFound: saved?.bonusFound ?? false,
+    seconds: saved?.seconds ?? 0,
+    elapsedMs: saved?.elapsedMs ?? (saved?.seconds ?? 0) * 1000,
+    finalTimeMs: saved?.finalTimeMs,
+    completionAwarded: saved?.completionAwarded ?? false,
+    assignedWords,
+    bonusWord: bonus.word,
+  });
+  return { entries, bonus };
+};
+const resetLevelProgress = (category: string, tier: Tier, level: number) => {
+  const saved = readLevelSave(category, tier, level);
+  if (!saved) return;
+  writeLevelSave({
+    ...saved,
+    found: [],
+    foundPaths: {},
+    bonusFound: false,
+    seconds: 0,
+    elapsedMs: 0,
+    finalTimeMs: undefined,
+    completionAwarded: false,
+  });
+};
 const mulberry32 = (seed: number) => () => {
   let t = (seed += 0x6d2b79f5);
   t = Math.imul(t ^ (t >>> 15), t | 1);
@@ -359,23 +600,34 @@ const hash = (text: string) =>
   [...text].reduce((n, c) => Math.imul(n ^ c.charCodeAt(0), 16777619), 2166136261) >>> 0;
 const shuffle = <T,>(items: T[], random: () => number) => [...items].sort(() => random() - 0.5);
 const scramble = (word: string, seed: number) => {
-  const mixed = shuffle([...word], mulberry32(seed)).join("");
-  return mixed === word ? word.slice(1) + word[0] : mixed;
+  if (word.length < 4) return word;
+  const middle = word.slice(1, -1);
+  let mixed = shuffle([...middle], mulberry32(seed)).join("");
+  if (mixed === middle) {
+    const movableIndex = [...middle].findIndex((letter) => letter !== middle[0]);
+    if (movableIndex > 0)
+      mixed = middle.slice(1, movableIndex + 1) + middle[0] + middle.slice(movableIndex + 1);
+  }
+  return word[0] + mixed + word.at(-1);
 };
-const formatTime = (seconds: number) =>
-  `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
+const formatTime = (milliseconds: number) => {
+  const seconds = Math.max(0, Math.floor(milliseconds / 1000));
+  return `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
+};
 
-function makeLevel(category: Category, tier: Tier, level: number): LevelData {
+function makeLevel(
+  category: Category,
+  tier: Tier,
+  level: number,
+  assignment: { entries: Entry[]; bonus: Entry },
+): LevelData {
   const size = tier === "Easy" ? 10 : 12;
   const seed = hash(`${category.name}-${tier}-${level}`);
   const random = mulberry32(seed);
-  const setSize = 11;
-  const setStart = (level - 1) % 2 === 0 ? 0 : setSize;
-  const picked = shuffle(category.words.slice(setStart, setStart + setSize), random);
-  const entries = picked.slice(0, 10);
-  const bonus = picked[10] ?? picked[0];
+  const entries = assignment.entries;
+  const bonus = assignment.bonus;
   const words = [...entries.map((entry) => entry.word), bonus.word];
-  const directions = [
+  const directions: Coordinate[] = [
     [1, 0],
     [0, 1],
     [1, 1],
@@ -385,11 +637,12 @@ function makeLevel(category: Category, tier: Tier, level: number): LevelData {
     [-1, -1],
     [1, -1],
   ];
-  let board: Cell[][] = [];
-  for (let reset = 0; reset < 30; reset++) {
-    board = Array.from({ length: size }, () =>
-      Array.from({ length: size }, () => ({ letter: "" })),
-    );
+  let letters = Array.from({ length: size }, () => Array<string>(size).fill(""));
+  let placements: { word: string; cells: Coordinate[] }[] = [];
+  let generated = false;
+  for (let reset = 0; reset < 300 && !generated; reset++) {
+    const trialLetters = Array.from({ length: size }, () => Array<string>(size).fill(""));
+    const trialPlacements: { word: string; cells: Coordinate[] }[] = [];
     let allPlaced = true;
     for (const word of words) {
       let placed = false;
@@ -400,14 +653,18 @@ function makeLevel(category: Category, tier: Tier, level: number): LevelData {
         const endX = x + dx * (word.length - 1);
         const endY = y + dy * (word.length - 1);
         if (endX < 0 || endX >= size || endY < 0 || endY >= size) continue;
-        const fits = [...word].every((letter, i) => {
-          const cell = board[y + dy * i][x + dx * i];
-          return !cell.letter || cell.letter === letter;
+        const cells = [...word].map((_, index) => [x + dx * index, y + dy * index] as Coordinate);
+        if (
+          cells.some(
+            ([cellX, cellY], index) =>
+              trialLetters[cellY][cellX] && trialLetters[cellY][cellX] !== word[index],
+          )
+        )
+          continue;
+        cells.forEach(([cellX, cellY], index) => {
+          trialLetters[cellY][cellX] = word[index];
         });
-        if (!fits) continue;
-        [...word].forEach((letter, i) => {
-          board[y + dy * i][x + dx * i] = { letter, word };
-        });
+        trialPlacements.push({ word, cells });
         placed = true;
       }
       if (!placed) {
@@ -415,12 +672,80 @@ function makeLevel(category: Category, tier: Tier, level: number): LevelData {
         break;
       }
     }
-    if (allPlaced) break;
+    if (allPlaced) {
+      letters = trialLetters;
+      placements = trialPlacements;
+      generated = true;
+    }
   }
+
+  const searchWords = [...words].sort((first, second) => second.length - first.length);
+  let searches = 0;
+  const placeWord = (wordIndex: number): boolean => {
+    if (wordIndex === searchWords.length) return true;
+    if (++searches > 250_000) return false;
+    const word = searchWords[wordIndex];
+    const candidates: { cells: Coordinate[]; overlap: number; order: number }[] = [];
+    for (const [dx, dy] of directions) {
+      for (let y = 0; y < size; y++) {
+        for (let x = 0; x < size; x++) {
+          const endX = x + dx * (word.length - 1);
+          const endY = y + dy * (word.length - 1);
+          if (endX < 0 || endX >= size || endY < 0 || endY >= size) continue;
+          const cells = [...word].map((_, index) => [x + dx * index, y + dy * index] as Coordinate);
+          if (
+            cells.some(
+              ([cellX, cellY], index) =>
+                letters[cellY][cellX] && letters[cellY][cellX] !== word[index],
+            )
+          )
+            continue;
+          candidates.push({
+            cells,
+            overlap: cells.filter(([cellX, cellY]) => letters[cellY][cellX]).length,
+            order: random(),
+          });
+        }
+      }
+    }
+    candidates.sort(
+      (first, second) => second.overlap - first.overlap || first.order - second.order,
+    );
+    const limit = wordIndex === 0 ? 48 : 240;
+    for (const candidate of candidates.slice(0, limit)) {
+      const changed: Coordinate[] = [];
+      candidate.cells.forEach(([x, y], index) => {
+        if (!letters[y][x]) {
+          letters[y][x] = word[index];
+          changed.push([x, y]);
+        }
+      });
+      placements.push({ word, cells: candidate.cells });
+      if (placeWord(wordIndex + 1)) return true;
+      placements.pop();
+      changed.forEach(([x, y]) => {
+        letters[y][x] = "";
+      });
+    }
+    return false;
+  };
+  if (!generated) {
+    letters = Array.from({ length: size }, () => Array<string>(size).fill(""));
+    placements = [];
+    generated = placeWord(0);
+  }
+  if (!generated) throw new Error(`Unable to place all words for ${category.name} level ${level}.`);
   const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
-  board.forEach((row) =>
-    row.forEach((cell) => {
-      if (!cell.letter) cell.letter = alphabet[Math.floor(random() * alphabet.length)];
+  const board = letters.map((row) =>
+    row.map((letter) => ({
+      letter: letter || alphabet[Math.floor(random() * alphabet.length)],
+    })),
+  ) as Cell[][];
+  placements.forEach(({ word, cells }) =>
+    cells.forEach(([x, y]) => {
+      const cell = board[y][x];
+      cell.word ??= word;
+      cell.words = [...(cell.words ?? []), word];
     }),
   );
   return { board, entries, bonus };
@@ -464,13 +789,58 @@ function Header({
   );
 }
 
+class LevelErrorBoundary extends Component<
+  { children: React.ReactNode; onExit: () => void },
+  { failed: boolean }
+> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  componentDidCatch(error: Error) {
+    console.error("Unable to load gameplay level.", error);
+  }
+
+  render() {
+    if (!this.state.failed) return this.props.children;
+    return (
+      <section className="page">
+        <Header title="Level unavailable" onBack={this.props.onExit} />
+        <div className="content level-load-error">
+          <h1>We couldn’t prepare this puzzle.</h1>
+          <p>Your progress is safe. Return to the level list and try opening it again.</p>
+          <button className="primary-button" onClick={this.props.onExit}>
+            Return to levels
+          </button>
+        </div>
+      </section>
+    );
+  }
+}
+
 function App() {
   const [screen, setScreen] = useState<Screen>("home");
+  const [exitOpen, setExitOpen] = useState(false);
+  const screenRef = useRef<Screen>("home");
+  const backPending = useRef(false);
+  const allowExit = useRef(false);
   const [category, setCategory] = useState(0);
   const [tier, setTier] = useState<Tier>("Easy");
   const [level, setLevel] = useState(1);
   const [levelPage, setLevelPage] = useState(0);
-  const [coins, setCoins] = useState(() => Number(localStorage.getItem("think-seek-coins") ?? 240));
+  const [completionResult, setCompletionResult] = useState<CompletionResult | null>(null);
+  const [coins, setCoins] = useState(() => {
+    const saved = localStorage.getItem("think-seek-coins");
+    if (localStorage.getItem(COIN_ZERO_MIGRATION_KEY) !== "done") {
+      localStorage.setItem(COIN_ZERO_MIGRATION_KEY, "done");
+      if (saved === null || saved === "240") return 0;
+    }
+    if (saved === null) return 0;
+    const value = Number(saved);
+    return Number.isFinite(value) ? value : 0;
+  });
   const [progress, setProgress] = useState<Record<string, number>>(() => {
     const saved = localStorage.getItem("think-seek-progress-v2");
     return saved ? JSON.parse(saved) : {};
@@ -544,11 +914,80 @@ function App() {
       oscillator.stop(start + delay + duration + 0.02);
     });
   };
-  const go = (next: Screen) => {
-    if (next !== screen) playSound("navigation");
+  const go = (next: Screen, options: { replace?: boolean } = {}) => {
+    if (next !== screenRef.current) playSound("navigation");
+    const state: AppHistoryState = { thinkSeek: true, screen: next };
+    if (options.replace) window.history.replaceState(state, "");
+    else window.history.pushState(state, "");
+    screenRef.current = next;
+    setExitOpen(false);
     setScreen(next);
   };
+  const navigateBack = () => {
+    if (screenRef.current === "home") {
+      setExitOpen(true);
+      return;
+    }
+    if (backPending.current) return;
+    backPending.current = true;
+    window.history.back();
+    window.setTimeout(() => {
+      backPending.current = false;
+    }, 450);
+  };
+  const exitGame = () => {
+    setExitOpen(false);
+    allowExit.current = true;
+    window.close();
+    window.setTimeout(() => window.history.go(-2), 50);
+  };
 
+  useEffect(() => {
+    screenRef.current = screen;
+  }, [screen]);
+  useEffect(() => {
+    const current = window.history.state as AppHistoryState | null;
+    if (!current?.thinkSeek) {
+      window.history.replaceState(
+        { thinkSeek: true, screen: "home", root: true } satisfies AppHistoryState,
+        "",
+      );
+      window.history.pushState(
+        { thinkSeek: true, screen: "home", guard: true } satisfies AppHistoryState,
+        "",
+      );
+    } else if (current.root) {
+      window.history.pushState(
+        { thinkSeek: true, screen: "home", guard: true } satisfies AppHistoryState,
+        "",
+      );
+    } else {
+      screenRef.current = current.screen;
+      setScreen(current.screen);
+    }
+
+    const handlePopState = (event: PopStateEvent) => {
+      if (allowExit.current) return;
+      backPending.current = false;
+      const state = event.state as AppHistoryState | null;
+      if (screenRef.current === "home" && (!state?.thinkSeek || state.root)) {
+        setExitOpen(true);
+        window.history.pushState(
+          { thinkSeek: true, screen: "home", guard: true } satisfies AppHistoryState,
+          "",
+        );
+        return;
+      }
+      if (!state?.thinkSeek) return;
+      if (state.screen !== screenRef.current) playSound("navigation");
+      screenRef.current = state.screen;
+      setExitOpen(false);
+      setScreen(state.screen);
+    };
+
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
+  }, []);
   useEffect(() => localStorage.setItem("think-seek-coins", String(coins)), [coins]);
   useEffect(
     () => localStorage.setItem("think-seek-progress-v2", JSON.stringify(progress)),
@@ -721,7 +1160,7 @@ function App() {
           <Categories
             coins={coins}
             selected={category}
-            onBack={() => go("home")}
+            onBack={navigateBack}
             onSettings={() => go("settings")}
             onSelect={(index) => {
               setCategory(index);
@@ -735,7 +1174,7 @@ function App() {
             coins={coins}
             completed={completed}
             unlocked={unlocked}
-            onBack={() => go("categories")}
+            onBack={navigateBack}
             onSelect={selectTier}
           />
         )}
@@ -748,24 +1187,32 @@ function App() {
             selected={level}
             page={levelPage}
             onPage={setLevelPage}
-            onBack={() => go("difficulty")}
+            onBack={navigateBack}
             onSelect={setLevel}
             onPlay={() => go("game")}
           />
         )}
         {screen === "game" && (
-          <Game
-            category={CATEGORIES[category]}
-            tier={tier}
-            level={level}
-            coins={coins}
-            setCoins={setCoins}
-            music={music}
-            playSound={playSound}
-            onToggleMusic={toggleMusic}
-            onExit={() => go("levels")}
-            onComplete={() => go("complete")}
-          />
+          <LevelErrorBoundary
+            key={`${CATEGORIES[category].name}-${tier}-${level}`}
+            onExit={navigateBack}
+          >
+            <Game
+              category={CATEGORIES[category]}
+              tier={tier}
+              level={level}
+              coins={coins}
+              setCoins={setCoins}
+              music={music}
+              playSound={playSound}
+              onToggleMusic={toggleMusic}
+              onExit={navigateBack}
+              onComplete={(result) => {
+                setCompletionResult(result);
+                go("complete", { replace: true });
+              }}
+            />
+          </LevelErrorBoundary>
         )}
         {screen === "complete" && (
           <Complete
@@ -773,11 +1220,19 @@ function App() {
             tier={tier}
             level={level}
             coins={coins}
-            onLevels={() => go("levels")}
-            onReplay={() => go("game")}
+            result={
+              completionResult ?? readCompletionResult(CATEGORIES[category].name, tier, level)
+            }
+            onLevels={navigateBack}
+            onReplay={() => {
+              resetLevelProgress(CATEGORIES[category].name, tier, level);
+              setCompletionResult(null);
+              go("game", { replace: true });
+            }}
             onNext={() => {
+              setCompletionResult(null);
               setLevel((value) => value + 1);
-              go("game");
+              go("game", { replace: true });
             }}
             onRecord={() => {
               setProgress((current) => ({
@@ -798,13 +1253,28 @@ function App() {
             setTheme={setTheme}
             setSound={setSound}
             onToggleMusic={toggleMusic}
-            onBack={() => go("home")}
+            onBack={navigateBack}
           />
         )}
       </div>
       {notice && (
         <div className="toast" role="status">
           {notice}
+        </div>
+      )}
+      {exitOpen && (
+        <div className="modal-shade">
+          <div className="pause-modal exit-modal" role="dialog" aria-modal="true">
+            <h2>Do you want to exit the game?</h2>
+            <div className="exit-actions">
+              <button className="text-button" onClick={() => setExitOpen(false)}>
+                Cancel
+              </button>
+              <button className="primary-button" onClick={exitGame}>
+                Exit
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </main>
@@ -844,12 +1314,6 @@ function Home({
           SETTINGS
         </button>
       </div>
-      <button
-        className="rate-button"
-        onClick={() => window.open("https://www.figma.com", "_blank")}
-      >
-        RATE US!
-      </button>
     </section>
   );
 }
@@ -1072,23 +1536,124 @@ function Game({
   playSound: (effect: SoundEffect) => void;
   onToggleMusic: () => void;
   onExit: () => void;
-  onComplete: () => void;
+  onComplete: (result: CompletionResult) => void;
 }) {
-  const data = useMemo(() => makeLevel(category, tier, level), [category, tier, level]);
-  const [found, setFound] = useState<string[]>([]);
-  const [bonusFound, setBonusFound] = useState(false);
+  const assignment = useMemo(
+    () => getLevelAssignment(category, tier, level),
+    [category, level, tier],
+  );
+  const data = useMemo(
+    () => makeLevel(category, tier, level, assignment),
+    [assignment, category, level, tier],
+  );
+  const saved = useMemo(
+    () => readLevelSave(category.name, tier, level),
+    [category.name, level, tier],
+  );
+  const validWords = useMemo(
+    () => new Set([...data.entries.map((entry) => entry.word), data.bonus.word]),
+    [data],
+  );
+  const [found, setFound] = useState<string[]>(() =>
+    (saved?.found ?? []).filter((word) => validWords.has(word) && word !== data.bonus.word),
+  );
+  const [foundPaths, setFoundPaths] = useState<Record<string, Coordinate[]>>(() =>
+    Object.fromEntries(
+      Object.entries(saved?.foundPaths ?? {}).filter(([word]) => validWords.has(word)),
+    ),
+  );
+  const [bonusFound, setBonusFound] = useState(saved?.bonusFound ?? false);
   const [bonusOpen, setBonusOpen] = useState(false);
-  const [seconds, setSeconds] = useState(0);
+  const initialElapsedMs = saved?.finalTimeMs ?? saved?.elapsedMs ?? (saved?.seconds ?? 0) * 1000;
+  const [elapsedMs, setElapsedMs] = useState(initialElapsedMs);
+  const [finalTimeMs, setFinalTimeMs] = useState<number | null>(saved?.finalTimeMs ?? null);
+  const [completionAwarded, setCompletionAwarded] = useState(saved?.completionAwarded ?? false);
   const [paused, setPaused] = useState(false);
+  const [pageVisible, setPageVisible] = useState(() => !document.hidden);
   const [hint, setHint] = useState<string | null>(null);
-  const [drag, setDrag] = useState<{ start: [number, number]; end: [number, number] } | null>(null);
+  const [drag, setDrag] = useState<{ start: Coordinate; end: Coordinate } | null>(null);
+  const dragRef = useRef<{
+    pointerId: number;
+    start: Coordinate;
+    end: Coordinate;
+  } | null>(null);
+  const elapsedBase = useRef(initialElapsedMs);
+  const runStartedAt = useRef<number | null>(null);
+  const latestSave = useRef<SavedLevel>({
+    category: category.name,
+    tier,
+    level,
+    found,
+    foundPaths,
+    bonusFound,
+    seconds: Math.floor(elapsedMs / 1000),
+    elapsedMs,
+    finalTimeMs: finalTimeMs ?? undefined,
+    completionAwarded,
+    assignedWords: assignment.entries.map((entry) => entry.word),
+    bonusWord: assignment.bonus.word,
+  });
   const recorded = useRef(false);
+  latestSave.current = {
+    category: category.name,
+    tier,
+    level,
+    found,
+    foundPaths,
+    bonusFound,
+    seconds: Math.floor(elapsedMs / 1000),
+    elapsedMs,
+    finalTimeMs: finalTimeMs ?? undefined,
+    completionAwarded,
+    assignedWords: assignment.entries.map((entry) => entry.word),
+    bonusWord: assignment.bonus.word,
+  };
+
+  const currentElapsedMs = () =>
+    elapsedBase.current + (runStartedAt.current === null ? 0 : Date.now() - runStartedAt.current);
+  const stopTimer = () => {
+    const value = currentElapsedMs();
+    elapsedBase.current = value;
+    runStartedAt.current = null;
+    latestSave.current.seconds = Math.floor(value / 1000);
+    latestSave.current.elapsedMs = value;
+    return value;
+  };
 
   useEffect(() => {
-    if (paused || found.length === 10) return;
-    const timer = window.setInterval(() => setSeconds((value) => value + 1), 1000);
-    return () => window.clearInterval(timer);
-  }, [paused, found.length]);
+    const handleVisibility = () => {
+      if (document.hidden) {
+        const value = stopTimer();
+        setElapsedMs(value);
+        setPageVisible(false);
+      } else {
+        setPageVisible(true);
+      }
+    };
+    document.addEventListener("visibilitychange", handleVisibility);
+    return () => document.removeEventListener("visibilitychange", handleVisibility);
+  }, []);
+  useEffect(() => {
+    if (paused || bonusOpen || found.length === 10 || !pageVisible) {
+      const value = stopTimer();
+      setElapsedMs(value);
+      return;
+    }
+
+    runStartedAt.current = Date.now();
+    const updateDisplay = () => {
+      const value = currentElapsedMs();
+      latestSave.current.seconds = Math.floor(value / 1000);
+      latestSave.current.elapsedMs = value;
+      setElapsedMs(value);
+    };
+    const timer = window.setInterval(updateDisplay, 250);
+    return () => {
+      window.clearInterval(timer);
+      stopTimer();
+    };
+  }, [bonusOpen, found.length, pageVisible, paused]);
+  useEffect(() => () => writeLevelSave(latestSave.current), []);
   useEffect(() => {
     if (!paused && !bonusOpen) return;
     const previousOverflow = document.body.style.overflow;
@@ -1101,35 +1666,149 @@ function Game({
     };
   }, [bonusOpen, paused]);
   useEffect(() => {
+    const handlePopState = (event: PopStateEvent) => {
+      const state = event.state as AppHistoryState | null;
+      if (state?.overlay !== "pause") setPaused(false);
+      if (state?.overlay !== "bonus") setBonusOpen(false);
+    };
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
+  }, []);
+  useEffect(() => {
     if (found.length === 10 && !recorded.current) {
       recorded.current = true;
       playSound("complete");
-      setCoins((value) => value + TIER_INFO[tier].reward);
-      window.setTimeout(onComplete, 500);
+      const completedTime = finalTimeMs ?? stopTimer();
+      if (finalTimeMs === null) setFinalTimeMs(completedTime);
+      const result = recordBestTime(category.name, tier, level, completedTime);
+      if (!completionAwarded) {
+        const completedSave: SavedLevel = {
+          category: category.name,
+          tier,
+          level,
+          found,
+          foundPaths,
+          bonusFound,
+          seconds: Math.floor(completedTime / 1000),
+          elapsedMs: completedTime,
+          finalTimeMs: completedTime,
+          completionAwarded: true,
+          assignedWords: assignment.entries.map((entry) => entry.word),
+          bonusWord: assignment.bonus.word,
+        };
+        writeLevelSave(completedSave);
+        setCompletionAwarded(true);
+        setCoins((value) => value + TIER_INFO[tier].reward);
+      }
+      window.setTimeout(() => onComplete(result), 500);
     }
-  }, [found.length, onComplete, playSound, setCoins, tier]);
+  }, [
+    bonusFound,
+    assignment,
+    category.name,
+    completionAwarded,
+    found,
+    foundPaths,
+    finalTimeMs,
+    level,
+    onComplete,
+    playSound,
+    setCoins,
+    tier,
+  ]);
+  useEffect(() => {
+    writeLevelSave({
+      category: category.name,
+      tier,
+      level,
+      found,
+      foundPaths,
+      bonusFound,
+      seconds: Math.floor(elapsedMs / 1000),
+      elapsedMs,
+      finalTimeMs: finalTimeMs ?? undefined,
+      completionAwarded,
+      assignedWords: assignment.entries.map((entry) => entry.word),
+      bonusWord: assignment.bonus.word,
+    });
+  }, [
+    assignment,
+    bonusFound,
+    category.name,
+    completionAwarded,
+    elapsedMs,
+    finalTimeMs,
+    found,
+    foundPaths,
+    level,
+    tier,
+  ]);
 
   const selection = drag ? cellsBetween(drag.start, drag.end) : [];
-  const finishDrag = () => {
-    if (!drag) return;
-    const cells = cellsBetween(drag.start, drag.end);
-    const letters = cells.map(([x, y]) => data.board[y]?.[x]?.letter).join("");
+  const openOverlay = (overlay: "pause" | "bonus") => {
+    const state = window.history.state as AppHistoryState | null;
+    if (state?.overlay === overlay) return;
+    window.history.pushState({ thinkSeek: true, screen: "game", overlay }, "");
+    if (overlay === "pause") setPaused(true);
+    else setBonusOpen(true);
+  };
+  const closeOverlay = (overlay: "pause" | "bonus") => {
+    const state = window.history.state as AppHistoryState | null;
+    if (state?.overlay === overlay) window.history.back();
+    else if (overlay === "pause") setPaused(false);
+    else setBonusOpen(false);
+  };
+  const returnToLevels = () => {
+    writeLevelSave(latestSave.current);
+    const state = window.history.state as AppHistoryState | null;
+    if (state?.overlay === "pause") window.history.go(-2);
+    else onExit();
+  };
+  const cellAtPoint = (clientX: number, clientY: number) => {
+    const target = document.elementFromPoint(clientX, clientY)?.closest<HTMLElement>("[data-cell]");
+    if (!target?.dataset.cell) return null;
+    return target.dataset.cell.split(",").map(Number) as Coordinate;
+  };
+  const finishDrag = (event: React.PointerEvent<HTMLDivElement>) => {
+    const currentDrag = dragRef.current;
+    if (!currentDrag || currentDrag.pointerId !== event.pointerId) return;
+    event.preventDefault();
+    const end = cellAtPoint(event.clientX, event.clientY) ?? currentDrag.end;
+    const cells = cellsBetween(currentDrag.start, end);
+    const selectedCells = cells.map(([x, y]) => data.board[y]?.[x]);
+    const letters = selectedCells.every(Boolean)
+      ? selectedCells.map((cell) => cell.letter).join("")
+      : "";
     const match = [...data.entries, data.bonus].find(
       (entry) => entry.word === letters || entry.word === [...letters].reverse().join(""),
     );
     if (match) {
-      if (match.word === data.bonus.word && !bonusFound) {
-        playSound("correct");
-        setBonusFound(true);
-        setBonusOpen(true);
-        setCoins((value) => value + 5);
+      if (match.word === data.bonus.word) {
+        if (!bonusFound) {
+          playSound("correct");
+          setFoundPaths((current) => ({ ...current, [match.word]: cells }));
+          setBonusFound(true);
+          openOverlay("bonus");
+          setCoins((value) => value + 5);
+        }
       } else if (!found.includes(match.word)) {
         playSound("wordFound");
+        setFoundPaths((current) => ({ ...current, [match.word]: cells }));
+        if (found.length === 9) {
+          const completedTime = stopTimer();
+          setElapsedMs(completedTime);
+          setFinalTimeMs(completedTime);
+        }
         setFound((current) => [...current, match.word]);
       }
     } else if (cells.length > 1) {
       playSound("wrong");
     }
+    dragRef.current = null;
+    setDrag(null);
+  };
+  const cancelDrag = () => {
+    dragRef.current = null;
     setDrag(null);
   };
   const useHint = () => {
@@ -1146,7 +1825,7 @@ function Game({
       <div className="game-header content">
         <button
           className="icon-button pause-button"
-          onClick={() => setPaused(true)}
+          onClick={() => openOverlay("pause")}
           aria-label="Pause"
         >
           Ⅱ
@@ -1167,7 +1846,7 @@ function Game({
       </div>
       <div className="content game-content">
         <div className="game-meta">
-          <span className="timer">◷ &nbsp;{formatTime(seconds)}</span>
+          <span className="timer">◷ &nbsp;{formatTime(elapsedMs)}</span>
           <strong>{found.length} / 10 words</strong>
         </div>
         <div className="progress-track slim">
@@ -1176,35 +1855,41 @@ function Game({
         <div
           className="letter-grid"
           style={{ gridTemplateColumns: `repeat(${data.board.length}, 1fr)` }}
+          onPointerDown={(event) => {
+            if (dragRef.current) return;
+            const target = (event.target as HTMLElement).closest<HTMLElement>("[data-cell]");
+            if (!target?.dataset.cell) return;
+            event.preventDefault();
+            const start = target.dataset.cell.split(",").map(Number) as Coordinate;
+            event.currentTarget.setPointerCapture(event.pointerId);
+            dragRef.current = { pointerId: event.pointerId, start, end: start };
+            setDrag({ start, end: start });
+          }}
           onPointerUp={finishDrag}
-          onPointerCancel={() => setDrag(null)}
+          onPointerCancel={cancelDrag}
+          onLostPointerCapture={cancelDrag}
           onPointerMove={(event) => {
-            if (!drag) return;
-            const target = document
-              .elementFromPoint(event.clientX, event.clientY)
-              ?.closest<HTMLElement>("[data-cell]");
-            if (target?.dataset.cell) {
-              const [x, y] = target.dataset.cell.split(",").map(Number);
-              setDrag((current) => (current ? { ...current, end: [x, y] } : null));
-            }
+            const currentDrag = dragRef.current;
+            if (!currentDrag || currentDrag.pointerId !== event.pointerId) return;
+            event.preventDefault();
+            const end = cellAtPoint(event.clientX, event.clientY);
+            if (!end || coordinatesEqual([end], [currentDrag.end])) return;
+            dragRef.current = { ...currentDrag, end };
+            setDrag({ start: currentDrag.start, end });
           }}
         >
           {data.board.map((row, y) =>
             row.map((cell, x) => {
               const active = selection.some(([sx, sy]) => sx === x && sy === y);
-              const solved =
-                !!cell.word &&
-                (found.includes(cell.word) || (bonusFound && cell.word === data.bonus.word));
-              const hinted = hint === cell.word && cell.letter === hint[0];
+              const solved = Object.values(foundPaths).some((path) =>
+                path.some(([wordX, wordY]) => wordX === x && wordY === y),
+              );
+              const hinted = cell.words?.includes(hint ?? "") && cell.letter === hint?.[0];
               return (
                 <button
                   key={`${x}-${y}`}
                   data-cell={`${x},${y}`}
                   className={`${active ? "active" : ""} ${solved ? "solved" : ""} ${hinted ? "hinted" : ""}`}
-                  onPointerDown={(event) => {
-                    event.currentTarget.setPointerCapture(event.pointerId);
-                    setDrag({ start: [x, y], end: [x, y] });
-                  }}
                 >
                   {cell.letter}
                 </button>
@@ -1230,7 +1915,7 @@ function Game({
             </span>
           ))}
         </div>
-        <button className="bonus-card" onClick={() => bonusFound && setBonusOpen(true)}>
+        <button className="bonus-card" onClick={() => bonusFound && openOverlay("bonus")}>
           <span>
             <strong>BONUS WORD</strong>
             <b>+5 coins</b>
@@ -1253,10 +1938,10 @@ function Game({
           <div className="pause-modal">
             <h2>Discovery paused.</h2>
             <p>Your timer is taking a breath.</p>
-            <button className="primary-button" onClick={() => setPaused(false)}>
+            <button className="primary-button" onClick={() => closeOverlay("pause")}>
               Keep seeking
             </button>
-            <button className="text-button" onClick={onExit}>
+            <button className="text-button" onClick={returnToLevels}>
               Return to levels
             </button>
           </div>
@@ -1281,7 +1966,7 @@ function Game({
             <strong>DID YOU KNOW?</strong>
             <p className="fact">{data.bonus.fact}</p>
             <span className="bonus-reward">✦ &nbsp;+5 coins</span>
-            <button className="primary-button" onClick={() => setBonusOpen(false)}>
+            <button className="primary-button" onClick={() => closeOverlay("bonus")}>
               Keep seeking
             </button>
           </div>
@@ -1291,15 +1976,29 @@ function Game({
   );
 }
 
-function cellsBetween(start: [number, number], end: [number, number]) {
+function coordinatesEqual(first: Coordinate[], second: Coordinate[] | undefined) {
+  return (
+    !!second &&
+    first.length === second.length &&
+    first.every(([x, y], index) => x === second[index][0] && y === second[index][1])
+  );
+}
+
+function cellsBetween(start: Coordinate, end: Coordinate) {
   const [sx, sy] = start;
   const [ex, ey] = end;
   const dx = ex - sx;
   const dy = ey - sy;
-  if (dx !== 0 && dy !== 0 && Math.abs(dx) !== Math.abs(dy)) return [start];
-  const steps = Math.max(Math.abs(dx), Math.abs(dy));
-  const stepX = steps ? dx / steps : 0;
-  const stepY = steps ? dy / steps : 0;
+  const distanceX = Math.abs(dx);
+  const distanceY = Math.abs(dy);
+  const steps = Math.max(distanceX, distanceY);
+  if (!steps) return [start];
+
+  let stepX = Math.sign(dx);
+  let stepY = Math.sign(dy);
+  if (distanceX >= distanceY * 2) stepY = 0;
+  else if (distanceY >= distanceX * 2) stepX = 0;
+
   return Array.from(
     { length: steps + 1 },
     (_, i) => [sx + stepX * i, sy + stepY * i] as [number, number],
@@ -1311,6 +2010,7 @@ function Complete({
   tier,
   level,
   coins,
+  result,
   onLevels,
   onReplay,
   onNext,
@@ -1320,6 +2020,7 @@ function Complete({
   tier: Tier;
   level: number;
   coins: number;
+  result: CompletionResult;
   onLevels: () => void;
   onReplay: () => void;
   onNext: () => void;
@@ -1348,14 +2049,29 @@ function Complete({
         </div>
         <h1 className="display-heading">Curiosity wins.</h1>
         <p>Level {level} complete</p>
-        <span className="best-pill">✦ &nbsp;New personal best</span>
+        <span className="best-pill">
+          ✦ &nbsp;
+          {result.isNewBest
+            ? "New personal best"
+            : `Personal best ${formatTime(result.bestTimeMs)}`}
+        </span>
         <div className="results-card">
           <small>COMPLETION TIME</small>
           <div>
-            <strong>01:36</strong>
-            <b>12 seconds faster</b>
+            <strong>{formatTime(result.timeMs)}</strong>
+            <b>
+              {result.isNewBest
+                ? result.previousBestTimeMs
+                  ? `${Math.max(1, Math.round((result.previousBestTimeMs - result.timeMs) / 1000))} seconds faster`
+                  : "First completion"
+                : `Best ${formatTime(result.bestTimeMs)}`}
+            </b>
           </div>
-          <p>Previous best&nbsp; 01:48</p>
+          <p>
+            {result.previousBestTimeMs
+              ? `Previous best  ${formatTime(result.previousBestTimeMs)}`
+              : `Personal best  ${formatTime(result.bestTimeMs)}`}
+          </p>
           <hr />
           <p>
             <span>Level reward</span>
@@ -1413,26 +2129,26 @@ function Settings({
     <section className="page">
       <Header title="Settings" onBack={onBack} />
       <div className="content settings-content">
-        <h1 className="display-heading">Make yourself at home.</h1>
-        <p className="subhead">A little atmosphere goes a long way.</p>
+        <h1 className="display-heading">Settings</h1>
+        <p className="subhead">Customize your app experience.</p>
         <p className="section-label">SOUND &amp; MUSIC</p>
         <div className="preferences">
           <SettingRow
             mark=")))"
             title="Sound effects"
-            text="Every swipe, a little delight"
+            text="Turn sound effects on or off."
             value={sound}
             onChange={() => setSound(!sound)}
           />
           <SettingRow
             mark="♪"
             title="Background music"
-            text="Set the mood for discovery"
+            text="Turn background music on or off."
             value={music}
             onChange={onToggleMusic}
           />
         </div>
-        <p className="section-label">YOUR THEME</p>
+        <p className="section-label">THEME</p>
         <div className="theme-list">
           {(["daylight", "midnight", "sunset"] as Theme[]).map((item) => (
             <button
@@ -1455,11 +2171,11 @@ function Settings({
         <div className="take-time">
           <span>♧</span>
           <div>
-            <strong>No rush. Just discovery.</strong>
+            <strong>Your progress is saved automatically.</strong>
             <p>
-              Your progress is saved as you play.
+              Continue playing anytime without losing
               <br />
-              Come back whenever curiosity calls.
+              your progress.
             </p>
           </div>
         </div>
